@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>CraftMine — Single / LAN</title>
+<style>
+  html,body{height:100%;margin:0;background:#7ec0ff;display:flex;align-items:center;justify-content:center;font-family:monospace}
+  #wrap{width:980px;padding:12px;border-radius:10px;background:linear-gradient(#9fe0ff,#6ec06e);box-shadow:0 8px 30px rgba(0,0,0,0.25);position:relative}
+  canvas{display:block;background:#87CEEB;border-radius:6px;image-rendering:pixelated; margin:8px auto}
+  .menu {text-align:center;color:#fff}
+  .menu h1{font-size:48px;margin:0;color:#ffeb7a; letter-spacing:6px}
+  .panel{background:rgba(0,0,0,0.35);padding:10px;border-radius:8px;display:inline-block;margin:8px}
+  input,select{padding:6px;border-radius:6px;border:0}
+  .btn{background:#222;color:#fff;padding:8px 12px;border-radius:8px;cursor:pointer;margin:6px;border:1px solid rgba(255,255,255,0.07)}
+  #status{position:absolute;right:18px;top:16px;color:#fff}
+  #hud{display:flex;justify-content:space-between;margin-top:8px;color:#022;font-weight:700}
+  .hint{font-size:13px}
+  .small{font-size:13px}
+  #msg{position:absolute;right:18px;bottom:16px;background:rgba(0,0,0,0.6);color:#fff;padding:6px 10px;border-radius:8px;display:none}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div class="menu">
+    <h1>CRAFTMINE</h1>
+    <div style="margin-top:6px;color:#fff">2D Pixel Sandbox — Single & LAN Multiplayer</div>
+
+    <div style="margin-top:14px" class="panel">
+      <div style="margin-bottom:6px">
+        <label class="small">Gamertag</label>
+        <input id="nameInput" placeholder="Player" />
+        <label class="small" style="margin-left:8px">Skin</label>
+        <select id="skinSelect">
+          <option value="#ffdf7a">Yellow</option>
+          <option value="#9ad1ff">Blue</option>
+          <option value="#9eff9a">Green</option>
+          <option value="#ffb3b3">Red</option>
+          <option value="#d9b3ff">Purple</option>
+        </select>
+      </div>
+
+      <div style="margin-top:8px">
+        <button id="btnSingle" class="btn">Play Single Player</button>
+        <button id="btnLocal" class="btn">Play Local Co-op</button>
+        <button id="btnHost" class="btn">Host LAN Game</button>
+        <button id="btnJoin" class="btn">Join LAN Game</button>
+      </div>
+    </div>
+
+    <div class="panel small">
+      <div>Controls (Player 1): WASD / Space. Mouse: left dig, right place.</div>
+      <div>Player 2 (join in-game): Arrow keys. Shared camera centers players.</div>
+    </div>
+  </div>
+
+  <div id="status"></div>
+  <canvas id="c" width="900" height="520"></canvas>
+  <div id="hud"><div class="hint">E: Inventory • C: Crafting • Esc: Menu</div><div class="hint">Multiplayer: use Host/Join buttons</div></div>
+  <div id="msg"></div>
+</div>
+
+<script>
+/*
+  CraftMine (client)
+  - Single player & local co-op built-in
+  - LAN multiplayer client integration (connect to server IP)
+  - Gamertag + skin saved in localStorage
+*/
+
+// ---- UI / profile ----
+const nameInput = document.getElementById('nameInput');
+const skinSelect = document.getElementById('skinSelect');
+const msgEl = document.getElementById('msg');
+const statusEl = document.getElementById('status');
+
+let profile = JSON.parse(localStorage.getItem('craftmine_profile') || 'null') || {name:'Player', skin:'#ffdf7a'};
+nameInput.value = profile.name;
+skinSelect.value = profile.skin;
+
+nameInput.addEventListener('input', e => { profile.name = e.target.value.trim() || 'Player'; saveProfile(); });
+skinSelect.addEventListener('input', e => { profile.skin = e.target.value; saveProfile(); });
+
+function saveProfile(){ localStorage.setItem('craftmine_profile', JSON.stringify(profile)); showMsg('Profile saved', 900); }
+
+// ---- Canvas & world ----
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const TILE = 16;
+const WORLD_W = 240, WORLD_H = 140;
+const VIEW_W = Math.floor(W/TILE), VIEW_H = Math.floor(H/TILE);
+
+let world = Array.from({length:WORLD_W},()=>Array(WORLD_H).fill(0));
+const BLOCKS = [{id:0,name:'air',solid:false,color:null},{id:1,name:'dirt',solid:true,color:'#8B5A2B'},{id:2,name:'grass',solid:true,color:'#2E8B57'},{id:3,name:'stone',solid:true,color:'#7D7D7D'},{id:4,name:'wood',solid:true,color:'#A0522D'},{id:5,name:'sand',solid:true,color:'#e4d96f'},{id:6,name:'water',solid:false,color:'#1ca3ec'},{id:9,name:'crafting',solid:true,color:'#8b5a2b'}];
+
+// generate terrain (surface below)
+function noise(x){ const xi=Math.floor(x), xf=x-xi; const v1=Math.abs(Math.sin(xi*12.9898)*43758.5453)%1; const v2=Math.abs(Math.sin((xi+1)*12.9898)*43758.5453)%1; const t=xf*xf*(3-2*xf); return v1*(1-t)+v2*t; }
+for(let x=0;x<WORLD_W;x++){
+  const nx = x/18; const hills = (noise(nx)-0.5)*12;
+  const surface = Math.floor(WORLD_H/2 + hills);
+  for(let y=0;y<WORLD_H;y++){
+    if(y<surface) world[x][y]=0;
+    else if(y===surface) world[x][y]=2;
+    else if(y>surface && y<=surface+3) world[x][y]=1;
+    else world[x][y]=3;
+  }
+  const sea = Math.floor(WORLD_H/2 + 7);
+  for(let y=surface+1;y<=sea;y++) if(world[x][y]===0) world[x][y]=6;
+}
+// place random crafting tables
+for(let i=0;i<40;i++){
+  const x = Math.floor(Math.random()*WORLD_W);
+  for(let y=0;y<WORLD_H;y++){
+    if(world[x][y]===2 && Math.random()<0.08){ world[x][y-1]=9; break; }
+  }
+}
+
+// ---- players (support multiple local players) ----
+let players = []; // array of player objects
+const spawnX = Math.floor(WORLD_W/2), spawnY = (()=>{ for(let y=0;y<WORLD_H;y++) if(world[spawnX][y]===2) return y-1; return Math.floor(WORLD_H/2)-1; })();
+
+function createPlayer(name, skin){
+  return {id: Math.random().toString(36).slice(2), name: name || 'Player', skin: skin || '#ffdf7a', x:(spawnX+Math.random()*6-3)*TILE, y:spawnY*TILE, w:12, h:18, vx:0, vy:0, hp:20, maxHp:20, onGround:false};
+}
+
+// by default, single player (player[0])
+function ensureSingleLocal(){
+  players = [ createPlayer(profile.name, profile.skin) ];
+  showMsg('Single Player started');
+  currentMode = 'single';
+  stopMultiplayer();
+}
+
+// local co-op (start with P1; P2 can join with Enter while playing)
+function startLocalCoop(){
+  players = [ createPlayer(profile.name, profile.skin) ]; currentMode='local';
+  showMsg('Local Co-op started: Player 2 can join with Enter');
+  stopMultiplayer();
+}
+
+// ----- physics ----
+const GRAV = 0.34, MAX_VX = 2.4, MAX_VY = 12;
+function isSolid(tx,ty){ if(tx<0||ty<0||tx>=WORLD_W||ty>=WORLD_H) return true; const id = world[tx][ty]; return id!==0 && BLOCKS.find(b=>b.id===id && b.solid)!==undefined; }
+
+// very simple collision and physics
+function resolveHoriz(p){
+  const dir = Math.sign(p.vx);
+  if(dir===0) { p.x += p.vx; return; }
+  const px = dir>0? p.x + p.w : p.x;
+  const steps = Math.ceil(Math.abs(p.vx));
+  for(let s=0;s<steps;s++){
+    const testX = px + dir*(s+1);
+    const top = Math.floor((p.y+1)/TILE), mid = Math.floor((p.y + p.h/2)/TILE), bot = Math.floor((p.y + p.h - 1)/TILE);
+    const tx = Math.floor(testX/TILE);
+    if(isSolid(tx,top) || isSolid(tx,mid) || isSolid(tx,bot)){
+      p.vx = 0;
+      p.x = dir>0? tx*TILE - p.w - 0.01 : (tx+1)*TILE + 0.01;
+      return;
+    } else p.x += dir*(s+1);
+  }
+}
+function resolveVert(p){
+  if(p.vy>0){
+    const footY = Math.floor((p.y + p.h)/TILE);
+    const left = Math.floor((p.x+1)/TILE), right = Math.floor((p.x + p.w - 1)/TILE);
+    if(isSolid(left,footY) || isSolid(right,footY)){
+      p.y = footY*TILE - p.h; p.vy = 0; p.onGround = true;
+    } else p.onGround = false;
+  } else if(p.vy < 0){
+    const headY = Math.floor(p.y/TILE);
+    const left = Math.floor((p.x+1)/TILE), right = Math.floor((p.x + p.w - 1)/TILE);
+    if(isSolid(left,headY) || isSolid(right,headY)){
+      p.y = (headY+1)*TILE + 0.01; p.vy = 0;
+    }
+  }
+}
+function applyPhysics(p, inputLeft, inputRight, inputJump){
+  let m = 0;
+  if(inputLeft) m = -1;
+  if(inputRight) m = 1;
+  p.vx += m*0.45; p.vx *= 0.88; if(Math.abs(p.vx) > MAX_VX) p.vx = Math.sign(p.vx)*MAX_VX;
+  p.vy += GRAV; if(p.vy > MAX_VY) p.vy = MAX_VY;
+  p.x += p.vx; resolveHoriz(p);
+  p.y += p.vy; resolveVert(p);
+  if((inputJump) && p.onGround) { p.vy = -6.4; p.onGround = false; }
+}
+
+// ---- camera (shared between active players) ----
+let camX = 0, camY = 0;
+function updateCamera(){
+  if(players.length===0) return;
+  let avgX=0, avgY=0;
+  for(const p of players){ avgX += p.x; avgY += p.y; }
+  avgX /= players.length; avgY /= players.length;
+  camX = Math.floor(avgX/TILE - VIEW_W/2);
+  camY = Math.floor(avgY/TILE - VIEW_H/2);
+  camX = Math.max(0, Math.min(WORLD_W - VIEW_W, camX));
+  camY = Math.max(0, Math.min(WORLD_H - VIEW_H, camY));
+}
+
+// ---- input ----
+const keyState = {};
+window.addEventListener('keydown', e => { keyState[e.key] = true; if(e.key==='Escape') openMenu(); if(e.key==='Enter') { if(currentMode === 'local' && players.length===1){ players.push(createPlayer('Player2','#9ad1ff')); showMsg('Player 2 joined'); } } });
+window.addEventListener('keyup', e => { keyState[e.key] = false; });
+
+let mouse = {x:0,y:0,down:false,right:false};
+canvas.addEventListener('mousemove', e => { const r = canvas.getBoundingClientRect(); mouse.x = Math.floor((e.clientX - r.left)/TILE + camX); mouse.y = Math.floor((e.clientY - r.top)/TILE + camY); });
+canvas.addEventListener('mousedown', e => { if(e.button===0) mouse.down=true; if(e.button===2) mouse.right=true; });
+canvas.addEventListener('mouseup', e => { if(e.button===0) mouse.down=false; if(e.button===2) mouse.right=false; });
+canvas.addEventListener('contextmenu', e=>e.preventDefault());
+
+// ---- interaction (dig/place) ----
+let digCd = 0;
+function handleInteractions(){
+  if(digCd>0) digCd--;
+  // left click dig
+  if(mouse.down && digCd===0){
+    const tx = mouse.x, ty = mouse.y;
+    if(validTile(tx,ty) && world[tx][ty] !== 0){
+      world[tx][ty] = 0; digCd = 8; if(socket && socket.connected) emitBlockChange(tx,ty,0);
+    }
+  }
+  // right click place dirt as demo (requires item logic to be full)
+  if(mouse.right && digCd===0){
+    const tx = mouse.x, ty = mouse.y;
+    if(validTile(tx,ty) && world[tx][ty] === 0){
+      world[tx][ty] = 1; digCd = 8; if(socket && socket.connected) emitBlockChange(tx,ty,1);
+    }
+  }
+}
+function validTile(tx,ty){ return tx>=0 && ty>=0 && tx<WORLD_W && ty<WORLD_H; }
+
+// -- rendering --
+function shade(hex,p){ if(!hex) return '#000'; const c=hex.replace('#',''); const n=parseInt(c,16); let r=(n>>16)+p,g=((n>>8)&255)+p,b=(n&255)+p; r=Math.max(0,Math.min(255,r));g=Math.max(0,Math.min(255,g));b=Math.max(0,Math.min(255,b)); return '#'+((1<<24)+(r<<16)+(g<<8)+b).toString(16).slice(1); }
+function render(){
+  ctx.clearRect(0,0,W,H);
+  // sky gradient
+  const t = Date.now()/1000;
+  const day = (Math.sin(t/10)+1)/2;
+  const skyTop = '#87CEEB', skyBot = day>0.2 ? '#cdebbf' : '#001133';
+  const grad = ctx.createLinearGradient(0,0,0,H); grad.addColorStop(0,skyTop); grad.addColorStop(1,skyBot);
+  ctx.fillStyle = grad; ctx.fillRect(0,0,W,H);
+
+  // tiles
+  for(let x=camX; x<camX+VIEW_W; x++){
+    for(let y=camY; y<camY+VIEW_H; y++){
+      if(x<0 || y<0 || x>=WORLD_W || y>=WORLD_H) continue;
+      const id = world[x][y];
+      if(id===0) continue;
+      const blk = BLOCKS.find(b=>b.id===id);
+      const sx = (x-camX)*TILE, sy = (y-camY)*TILE;
+      ctx.fillStyle = blk ? blk.color : '#000';
+      ctx.fillRect(sx,sy,TILE,TILE);
+      ctx.strokeStyle = shade(blk?blk.color:'#000', -14);
+      ctx.strokeRect(sx+0.5,sy+0.5,TILE-1,TILE-1);
+    }
+  }
+
+  // players
+  for(const p of players){
+    const sx = p.x - camX*TILE, sy = p.y - camY*TILE;
+    ctx.fillStyle = p.skin || '#ffdf7a';
+    ctx.fillRect(sx,sy,p.w,p.h);
+    ctx.strokeStyle = '#000'; ctx.strokeRect(sx+0.5,sy+0.5,p.w-1,p.h-1);
+    // name
+    ctx.font = '12px monospace'; ctx.textAlign = 'center';
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = 3; ctx.strokeText(p.name, sx + p.w/2, sy - 6);
+    ctx.fillStyle = '#fff'; ctx.fillText(p.name, sx + p.w/2, sy - 6);
+    // health
+    const barW = 28, bx = sx + p.w/2 - barW/2, by = sy - 18;
+    ctx.fillStyle = 'black'; ctx.fillRect(bx, by, barW, 6);
+    ctx.fillStyle = 'lime'; ctx.fillRect(bx, by, barW * (p.hp/p.maxHp), 6);
+    ctx.strokeStyle = '#063'; ctx.strokeRect(bx+0.5,by+0.5,barW-1,6-1);
+  }
+
+  // multiplayer other players (if any) are drawn in players[] as well (server sync)
+}
+
+// ---- local controls mapping ----
+function playerInputsForIndex(idx){
+  if(idx===0){
+    return { left: keyState['a'], right: keyState['d'], jump: keyState[' '] || keyState['w'] };
+  } else {
+    // Player 2 uses arrows
+    return { left: keyState['ArrowLeft'], right: keyState['ArrowRight'], jump: keyState['ArrowUp'] };
+  }
+}
+
+// ---- multiplayer (Socket.IO) client glue ----
+let socket = null;
+let currentMode = 'menu'; // 'menu', 'single', 'local', 'host', 'client'
+let hostIP = null;
+
+function startHosting(){
+  // For LAN hosting, the host must run server.js. This client just connects to local server.
+  showMsg('To host a LAN session: run server.js on the host machine, then click Host and your browser will connect to it.');
+  const serverAddr = prompt('Enter local server address to connect (host should run server.js):', 'http://localhost:3000');
+  if(!serverAddr) return;
+  connectToServer(serverAddr, true);
+}
+
+function joinServerDialog(){
+  const addr = prompt('Enter host address (e.g. http://192.168.1.5:3000):', '');
+  if(!addr) return;
+  connectToServer(addr, false);
+}
+
+function connectToServer(addr, isHost){
+  try{
+    if(socket && socket.connected) socket.disconnect();
+  }catch(e){}
+  const scriptId = 'socketio-client';
+  if(document.getElementById(scriptId)) document.getElementById(scriptId).remove();
+  const s = document.createElement('script'); s.id = scriptId; s.src = addr + '/socket.io/socket.io.js'; s.onload = ()=>{ initSocket(addr, isHost); }; s.onerror = ()=>{ showMsg('Failed to load socket.io from host. Make sure server is running and accessible.'); }; document.head.appendChild(s);
+}
+
+function initSocket(addr, isHost){
+  try{
+    socket = io(addr);
+  }catch(e){
+    showMsg('Socket.IO not loaded or connection failed.');
+    return;
+  }
+  socket.on('connect', ()=>{ showMsg('Connected to server'); statusEl.textContent = 'Connected: ' + (profile.name||'player'); currentMode='client'; players = []; 
+    socket.emit('join', { name: profile.name, skin: profile.skin });
+  });
+  socket.on('init', data => {
+    if(data.patches && Array.isArray(data.patches)){
+      for(const p of data.patches) if(validTile(p.x,p.y)) world[p.x][p.y] = p.id;
+    }
+    players = [];
+    players.push({id: data.meId, name: profile.name, skin: profile.skin, x: (data.spawnX||spawnX)*TILE, y:(data.spawnY||spawnY)*TILE, w:12,h:18,vx:0,vy:0,hp:20,maxHp:20});
+    for(const p of data.players || []) if(p.id !== data.meId) players.push(p);
+    showMsg('World synced from server');
+  });
+  socket.on('playerJoined', p => { players.push(p); showMsg(p.name + ' joined'); });
+  socket.on('playerLeft', p => { players = players.filter(x=>x.id!==p.id); showMsg('Player left'); });
+  socket.on('playerMoved', p => {
+    const idx = players.findIndex(x=>x.id===p.id);
+    if(idx>=0) Object.assign(players[idx], p); else players.push(p);
+  });
+  socket.on('blockChanged', patch => {
+    if(validTile(patch.x, patch.y)) world[patch.x][patch.y] = patch.id;
+  });
+  socket.on('disconnect', ()=>{ showMsg('Disconnected from server'); statusEl.textContent=''; });
+}
+
+function emitBlockChange(x,y,id){
+  if(socket && socket.connected) socket.emit('blockChange', {x:x,y:y,id:id});
+}
+
+let lastSend = 0;
+function sendPlayerUpdateToServer(){
+  if(!socket || !socket.connected) return;
+  const localPlayer = players[0];
+  if(!localPlayer) return;
+  const now = Date.now();
+  if(now - lastSend < 80) return;
+  lastSend = now;
+  socket.emit('playerUpdate', { x: Math.floor(localPlayer.x), y: Math.floor(localPlayer.y), vx: localPlayer.vx, vy: localPlayer.vy, hp: localPlayer.hp });
+}
+
+function stopMultiplayer(){ if(socket && socket.connected) { socket.disconnect(); socket = null; statusEl.textContent=''; } }
+
+document.getElementById('btnSingle').addEventListener('click', ()=>{ ensureSingleLocal(); document.getElementById('status').textContent='Single Player'; document.getElementById('wrap').focus(); currentMode='single'; });
+document.getElementById('btnLocal').addEventListener('click', ()=>{ startLocalCoop(); document.getElementById('status').textContent='Local Co-op'; });
+document.getElementById('btnHost').addEventListener('click', ()=>{ startHosting(); });
+document.getElementById('btnJoin').addEventListener('click', ()=>{ joinServerDialog(); });
+
+let msgTimer = null;
+function showMsg(t,ms=2000){ msgEl.textContent = t; msgEl.style.display='block'; clearTimeout(msgTimer); msgTimer = setTimeout(()=> msgEl.style.display='none', ms); }
+
+ensureSingleLocal();
+
+function update(){
+  for(let i=0; i<players.length; i++){
+    const p = players[i];
+    if(currentMode === 'client'){
+      if(i === 0){
+        const input = playerInputsForIndex(i);
+        applyPhysics(p, input.left, input.right, input.jump);
+        p.x = Math.max(0, Math.min((WORLD_W*TILE) - p.w, p.x));
+        p.y = Math.max(0, Math.min((WORLD_H*TILE) - p.h, p.y));
+      }
+    } else {
+      const input = playerInputsForIndex(i);
+      applyPhysics(p, input.left, input.right, input.jump);
+      p.x = Math.max(0, Math.min((WORLD_W*TILE) - p.w, p.x));
+      p.y = Math.max(0, Math.min((WORLD_H*TILE) - p.h, p.y));
+    }
+  }
+
+  handleInteractions();
+
+  if(players.length>=2){
+    const p1 = players[0], p2 = players[1];
+    const dx = p1.x - p2.x;
+    if(Math.abs(dx) < TILE - 2){
+      const push = (TILE - Math.abs(dx))/2;
+      if(dx > 0){ p1.x += push; p2.x -= push; }
+      else { p1.x -= push; p2.x += push; }
+    }
+  }
+
+  updateCamera();
+
+  if(currentMode === 'client') sendPlayerUpdateToServer();
+}
+
+function loop(){
+  update();
+  render();
+  requestAnimationFrame(loop);
+}
+loop();
+
+</script>
+</body>
+</html>
